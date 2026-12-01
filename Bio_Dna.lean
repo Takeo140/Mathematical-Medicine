@@ -1,0 +1,410 @@
+/-
+  License: Apache 2.0 / CC BY 4.0
+  Author: Takeo Yamamoto
+
+  細胞構造に合わせて DNA → Codon → AminoAcid → Protein → Cell → Protocol
+  までを一つに統合した抽象モデル。（定理化版）
+
+  Lean 4 core のみで動作（Mathlib 不要）。
+-/
+
+namespace Bio
+
+/-! ## 1. DNA塩基 -/
+
+/-- DNA塩基（Takeoの4bit構造と同型） -/
+inductive Base : Type
+  | A | T | G | C
+  deriving Repr, DecidableEq
+
+/-- Char → Base の安全変換 -/
+def char_to_base : Char → Option Base
+  | 'A' => some Base.A
+  | 'T' => some Base.T
+  | 'G' => some Base.G
+  | 'C' => some Base.C
+  | _   => none
+
+/-- Base → Char（char_to_base の逆） -/
+def base_to_char : Base → Char
+  | Base.A => 'A'
+  | Base.T => 'T'
+  | Base.G => 'G'
+  | Base.C => 'C'
+
+/-- 相補的塩基 -/
+def complement : Base → Base
+  | Base.A => Base.T
+  | Base.T => Base.A
+  | Base.G => Base.C
+  | Base.C => Base.G
+
+/-- 1文字の相補（塩基でない文字はそのまま） -/
+def complement_char (c : Char) : Char :=
+  match char_to_base c with
+  | some b => base_to_char (complement b)
+  | none   => c
+
+/-- リスト版 reverse_complement -/
+def rcList (l : List Char) : List Char :=
+  l.reverse.map complement_char
+
+/-- reverse_complement（元の定義と同じ計算内容） -/
+def reverse_complement (s : String) : String :=
+  (rcList s.toList).asString
+
+/-- 文字が DNA 塩基文字（A/T/G/C）であること -/
+def IsDNAChar (c : Char) : Prop := ∃ b, char_to_base c = some b
+
+/-- 文字列がすべて DNA 塩基文字からなること -/
+def IsDNAString (s : String) : Prop := ∀ c ∈ s.toList, IsDNAChar c
+
+/-! ### 塩基に関する定理 -/
+
+/-- 相補は対合 -/
+theorem complement_involutive (b : Base) : complement (complement b) = b := by
+  cases b <;> rfl
+
+/-- 相補は自分自身にならない -/
+theorem complement_ne_self (b : Base) : complement b ≠ b := by
+  cases b <;> decide
+
+/-- 相補は単射 -/
+theorem complement_injective {a b : Base} (h : complement a = complement b) : a = b := by
+  have := congrArg complement h
+  rwa [complement_involutive, complement_involutive] at this
+
+/-- 相補は全射（対合から従う） -/
+theorem complement_surjective (b : Base) : ∃ a, complement a = b :=
+  ⟨complement b, complement_involutive b⟩
+
+/-- Char → Base → Char のラウンドトリップ（Base 起点） -/
+theorem char_to_base_base_to_char (b : Base) :
+    char_to_base (base_to_char b) = some b := by
+  cases b <;> first | rfl | decide | simp [char_to_base, base_to_char]
+
+/-- char_to_base が成功するなら、その文字は base_to_char の像 -/
+theorem eq_base_to_char_of_char_to_base {c : Char} {b : Base}
+    (h : char_to_base c = some b) : c = base_to_char b := by
+  unfold char_to_base at h
+  split at h <;> simp_all [base_to_char]
+
+/-- 文字レベルの相補は塩基レベルの相補と整合 -/
+theorem complement_char_base_to_char (b : Base) :
+    complement_char (base_to_char b) = base_to_char (complement b) := by
+  simp [complement_char, char_to_base_base_to_char]
+
+/-- 塩基でない文字は相補で不変 -/
+theorem complement_char_of_not_dna {c : Char} (h : char_to_base c = none) :
+    complement_char c = c := by
+  simp [complement_char, h]
+
+/-- DNA文字に対して complement_char は対合 -/
+theorem complement_char_involutive {c : Char} (hc : IsDNAChar c) :
+    complement_char (complement_char c) = c := by
+  obtain ⟨b, hb⟩ := hc
+  have hc' : c = base_to_char b := eq_base_to_char_of_char_to_base hb
+  subst hc'
+  rw [complement_char_base_to_char, complement_char_base_to_char, complement_involutive]
+
+/-! ### reverse_complement の定理 -/
+
+/-- 長さ保存 -/
+theorem rcList_length (l : List Char) : (rcList l).length = l.length := by
+  simp [rcList]
+
+/-- DNA 列に対して reverse_complement（リスト版）は対合 -/
+theorem rcList_involutive (l : List Char) (h : ∀ c ∈ l, IsDNAChar c) :
+    rcList (rcList l) = l := by
+  have key : l.map (fun c => complement_char (complement_char c)) = l := by
+    induction l with
+    | nil => rfl
+    | cons x xs ih =>
+      have hx : complement_char (complement_char x) = x :=
+        complement_char_involutive (h x (by simp))
+      have hxs := ih (fun c hc => h c (by simp [hc]))
+      simp [hx, hxs]
+  unfold rcList
+  simpa [List.map_map, Function.comp_def] using key
+
+/-- DNA 文字列に対して reverse_complement は対合：rc (rc s) = s -/
+theorem reverse_complement_involutive (s : String) (h : IsDNAString s) :
+    reverse_complement (reverse_complement s) = s := by
+  have key := rcList_involutive s.toList h
+  calc reverse_complement (reverse_complement s)
+      = (rcList (rcList s.toList)).asString := rfl
+    _ = s.toList.asString := by rw [key]
+    _ = s := by cases s; rfl
+
+/-! ## 2. Codon（3塩基） -/
+
+structure Codon where
+  b1 : Base
+  b2 : Base
+  b3 : Base
+  deriving Repr, DecidableEq
+
+/-- String → Codon の安全変換 -/
+def string_to_codon (s : String) : Option Codon :=
+  match s.toList.map char_to_base with
+  | [some b1, some b2, some b3] => some ⟨b1, b2, b3⟩
+  | _ => none
+
+/-- Codon → String -/
+def codon_to_string (c : Codon) : String :=
+  String.mk [base_to_char c.b1, base_to_char c.b2, base_to_char c.b3]
+
+/-- コドンの逆相補 -/
+def codonRC (c : Codon) : Codon :=
+  ⟨complement c.b3, complement c.b2, complement c.b1⟩
+
+/-- String ↔ Codon のラウンドトリップ -/
+theorem string_to_codon_codon_to_string (c : Codon) :
+    string_to_codon (codon_to_string c) = some c := by
+  cases c with
+  | mk b1 b2 b3 =>
+    cases b1 <;> cases b2 <;> cases b3 <;>
+      first | rfl | simp [string_to_codon, codon_to_string, char_to_base_base_to_char]
+
+/-- 長さが 3 でない文字列は Codon にならない -/
+theorem string_to_codon_none_of_length {s : String} (h : s.toList.length ≠ 3) :
+    string_to_codon s = none := by
+  unfold string_to_codon
+  have hlen : (s.toList.map char_to_base).length ≠ 3 := by simpa using h
+  split
+  · rename_i b1 b2 b3 heq
+    rw [heq] at hlen
+    exact absurd rfl hlen
+  · rfl
+
+/-- 逆相補は対合 -/
+theorem codonRC_involutive (c : Codon) : codonRC (codonRC c) = c := by
+  cases c with
+  | mk b1 b2 b3 =>
+    simp [codonRC, complement_involutive]
+
+/-- 開始コドン ATG の逆相補は CAT -/
+theorem codonRC_ATG : codonRC ⟨Base.A, Base.T, Base.G⟩ = ⟨Base.C, Base.A, Base.T⟩ := rfl
+
+/-! ## 3. アミノ酸（20種類） -/
+
+inductive AminoAcid : Type
+  | Ala | Arg | Asn | Asp | Cys
+  | Gln | Glu | Gly | His | Ile
+  | Leu | Lys | Met | Phe | Pro
+  | Ser | Thr | Trp | Tyr | Val
+  deriving Repr, DecidableEq
+
+/-- Codon → AminoAcid（簡略版） -/
+def codonToAA : Codon → Option AminoAcid
+  | ⟨Base.A, Base.T, Base.G⟩ => some AminoAcid.Met   -- 開始コドン
+  | ⟨Base.T, Base.A, Base.A⟩ => none                 -- 終止コドン
+  | _ => some AminoAcid.Ala                           -- 簡略化
+
+/-- 開始コドン -/
+def startCodon : Codon := ⟨Base.A, Base.T, Base.G⟩
+/-- 終止コドン（簡略版では TAA のみ） -/
+def stopCodon : Codon := ⟨Base.T, Base.A, Base.A⟩
+
+theorem codonToAA_start : codonToAA startCodon = some AminoAcid.Met := rfl
+
+theorem codonToAA_stop : codonToAA stopCodon = none := rfl
+
+/-- 終止コドンだけが「アミノ酸なし」になる -/
+theorem codonToAA_eq_none_iff (c : Codon) : codonToAA c = none ↔ c = stopCodon := by
+  cases c with
+  | mk b1 b2 b3 =>
+    cases b1 <;> cases b2 <;> cases b3 <;> decide
+
+/-- 終止コドン以外は必ずアミノ酸に翻訳される -/
+theorem codonToAA_isSome {c : Codon} (h : c ≠ stopCodon) :
+    ∃ a, codonToAA c = some a := by
+  cases hc : codonToAA c with
+  | none => exact absurd ((codonToAA_eq_none_iff c).mp hc) h
+  | some a => exact ⟨a, rfl⟩
+
+/-- Met を与えるのは開始コドンのみ（簡略版の仕様） -/
+theorem codonToAA_eq_Met_iff (c : Codon) :
+    codonToAA c = some AminoAcid.Met ↔ c = startCodon := by
+  cases c with
+  | mk b1 b2 b3 =>
+    cases b1 <;> cases b2 <;> cases b3 <;> decide
+
+/-- 簡略化の明示：ATG・TAA 以外は全て Ala（実際の遺伝暗号表ではない） -/
+theorem codonToAA_default {c : Codon} (h1 : c ≠ startCodon) (h2 : c ≠ stopCodon) :
+    codonToAA c = some AminoAcid.Ala := by
+  revert h1 h2
+  cases c with
+  | mk b1 b2 b3 =>
+    cases b1 <;> cases b2 <;> cases b3 <;> decide
+
+/-- 簡略版は縮重（非単射）：2つの異なるコドンが同じアミノ酸になる -/
+theorem codonToAA_not_injective :
+    ∃ c₁ c₂ : Codon, c₁ ≠ c₂ ∧ codonToAA c₁ = codonToAA c₂ :=
+  ⟨⟨Base.A, Base.A, Base.A⟩, ⟨Base.C, Base.C, Base.C⟩, by decide, by decide⟩
+
+/-! ## 4. タンパク質 -/
+
+inductive ProteinRole : Type
+  | Structural      -- 細胞骨格
+  | Enzyme          -- 代謝酵素
+  | Transcription   -- 転写因子
+  | Signal          -- シグナル伝達
+  deriving Repr, DecidableEq
+
+structure Protein where
+  seq : List AminoAcid
+  role : ProteinRole
+  deriving Repr
+
+/-! ## 5. 細胞 -/
+
+inductive CellState : Type
+  | Stem
+  | IPS
+  | Direct
+  | Differentiated
+  deriving Repr, DecidableEq
+
+structure Cell where
+  proteins : List Protein
+  state : CellState
+  deriving Repr
+
+/-! ## 6. プロトコル -/
+
+structure Protocol where
+  name : String
+  requiredRoles : List ProteinRole
+  targetState : CellState
+
+def IPSProtocol : Protocol :=
+  { name := "iPS Induction",
+    requiredRoles := [ProteinRole.Transcription],
+    targetState := CellState.IPS }
+
+def DirectProtocol : Protocol :=
+  { name := "Direct Conversion",
+    requiredRoles := [ProteinRole.Signal],
+    targetState := CellState.Direct }
+
+/-- プロトコル適用可能性（命題レベル） -/
+def CanApply (p : Protocol) (c : Cell) : Prop :=
+  ∀ r ∈ p.requiredRoles, ∃ pr ∈ c.proteins, pr.role = r
+
+/-- 適用可能性の計算版（Bool） -/
+def canApplyB (p : Protocol) (c : Cell) : Bool :=
+  p.requiredRoles.all fun r => c.proteins.any fun pr => decide (pr.role = r)
+
+theorem canApplyB_iff (p : Protocol) (c : Cell) :
+    canApplyB p c = true ↔ CanApply p c := by
+  simp [canApplyB, CanApply]
+
+/-- CanApply は決定可能（Lean 3 の `classical.decEq` を置換。Lean 4 では構文エラーだった） -/
+instance (p : Protocol) (c : Cell) : Decidable (CanApply p c) :=
+  decidable_of_iff _ (canApplyB_iff p c)
+
+/-! ### 適用可能性の定理 -/
+
+/-- 必要な役割が無ければ常に適用可能 -/
+theorem canApply_of_no_roles (p : Protocol) (c : Cell) (h : p.requiredRoles = []) :
+    CanApply p c := by
+  intro r hr
+  rw [h] at hr
+  cases hr
+
+/-- 必要役割の部分集合に対する適用可能性は、より強い要求から従う -/
+theorem canApply_of_subset {p q : Protocol} {c : Cell}
+    (hsub : p.requiredRoles ⊆ q.requiredRoles) (h : CanApply q c) : CanApply p c := by
+  unfold CanApply at h ⊢
+  intro r hr
+  exact h r (hsub hr)
+
+/-- タンパク質を増やしても適用可能性は保たれる（単調性） -/
+theorem canApply_mono {p : Protocol} {c c' : Cell}
+    (hsub : c.proteins ⊆ c'.proteins) (h : CanApply p c) : CanApply p c' := by
+  unfold CanApply at h ⊢
+  intro r hr
+  obtain ⟨pr, hpr, hrole⟩ := h r hr
+  exact ⟨pr, hsub hpr, hrole⟩
+
+/-- iPS 誘導が可能 ⇔ 転写因子を 1 つ以上持つ -/
+theorem canApply_IPS_iff (c : Cell) :
+    CanApply IPSProtocol c ↔ ∃ pr ∈ c.proteins, pr.role = ProteinRole.Transcription := by
+  unfold CanApply
+  constructor
+  · intro h
+    exact h ProteinRole.Transcription (by simp [IPSProtocol])
+  · rintro ⟨pr, hpr, hrole⟩ r hr
+    have hr' : r = ProteinRole.Transcription := by simpa [IPSProtocol] using hr
+    subst hr'
+    exact ⟨pr, hpr, hrole⟩
+
+/-- Direct 分化が可能 ⇔ シグナル伝達タンパク質を 1 つ以上持つ -/
+theorem canApply_Direct_iff (c : Cell) :
+    CanApply DirectProtocol c ↔ ∃ pr ∈ c.proteins, pr.role = ProteinRole.Signal := by
+  unfold CanApply
+  constructor
+  · intro h
+    exact h ProteinRole.Signal (by simp [DirectProtocol])
+  · rintro ⟨pr, hpr, hrole⟩ r hr
+    have hr' : r = ProteinRole.Signal := by simpa [DirectProtocol] using hr
+    subst hr'
+    exact ⟨pr, hpr, hrole⟩
+
+/-- タンパク質を持たない細胞には iPS 誘導を適用できない -/
+theorem not_canApply_IPS_of_empty (s : CellState) :
+    ¬ CanApply IPSProtocol ⟨[], s⟩ := by
+  intro h
+  obtain ⟨pr, hpr, _⟩ := h ProteinRole.Transcription (by simp [IPSProtocol])
+  simp at hpr
+
+/-- iPS と Direct の目標状態は異なる -/
+theorem IPS_ne_Direct_target : IPSProtocol.targetState ≠ DirectProtocol.targetState := by
+  decide
+
+/-! ## 7. 細胞状態遷移 -/
+
+def applyProtocol (p : Protocol) (c : Cell) (h : CanApply p c) : Cell :=
+  { proteins := c.proteins, state := p.targetState }
+
+/-- 遷移後の状態は目標状態 -/
+theorem applyProtocol_state (p : Protocol) (c : Cell) (h : CanApply p c) :
+    (applyProtocol p c h).state = p.targetState := rfl
+
+/-- 遷移はタンパク質構成を変えない -/
+theorem applyProtocol_proteins (p : Protocol) (c : Cell) (h : CanApply p c) :
+    (applyProtocol p c h).proteins = c.proteins := rfl
+
+/-- 遷移後も同じプロトコルは適用可能（適用可能性は保存される） -/
+theorem canApply_applyProtocol (p q : Protocol) (c : Cell) (h : CanApply p c)
+    (hq : CanApply q c) : CanApply q (applyProtocol p c h) := hq
+
+/-- 冪等性：同じプロトコルを 2 回適用しても 1 回と同じ -/
+theorem applyProtocol_idempotent (p : Protocol) (c : Cell) (h : CanApply p c)
+    (h' : CanApply p (applyProtocol p c h)) :
+    applyProtocol p (applyProtocol p c h) h' = applyProtocol p c h := rfl
+
+/-- 合成：後に適用したプロトコルの目標状態が最終状態になる -/
+theorem applyProtocol_comp_state (p q : Protocol) (c : Cell) (hp : CanApply p c)
+    (hq : CanApply q (applyProtocol p c hp)) :
+    (applyProtocol q (applyProtocol p c hp) hq).state = q.targetState := rfl
+
+/-- 遷移後の細胞が目標状態にあることと、プロトコルの目標状態は一致 -/
+theorem applyProtocol_state_eq_iff (p : Protocol) (c : Cell) (h : CanApply p c)
+    (s : CellState) : (applyProtocol p c h).state = s ↔ p.targetState = s :=
+  Iff.rfl
+
+/-! ## 8. 具体例：体細胞 → iPS -/
+
+def oct4 : Protein := { seq := [], role := ProteinRole.Transcription }
+
+def somaticCell : Cell := { proteins := [oct4], state := CellState.Differentiated }
+
+theorem somatic_canApply_IPS : CanApply IPSProtocol somaticCell :=
+  (canApplyB_iff _ _).mp (by decide)
+
+theorem somatic_to_IPS :
+    (applyProtocol IPSProtocol somaticCell somatic_canApply_IPS).state = CellState.IPS := rfl
+
+end Bio

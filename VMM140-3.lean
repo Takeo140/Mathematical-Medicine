@@ -528,4 +528,819 @@ def applyProtocol (p : Protocol) (c : Cell) (_h : CanApply p c) : Cell :=
   { proteins := c.proteins, state := p.targetState }
 
 theorem applyProtocol_IPS_preserves (c : Cell) (h : CanApply IPSProtocol c) :
-    Cel
+    CellInvariant (applyProtocol IPSProtocol c h) := by
+  intro _
+  exact (canApply_IPS_iff c).mp h
+
+theorem applyProtocol_Direct_preserves (c : Cell) (h : CanApply DirectProtocol c) :
+    CellInvariant (applyProtocol DirectProtocol c h) := by
+  intro hstate
+  simp [applyProtocol] at hstate
+
+theorem applyProtocol_state (p : Protocol) (c : Cell) (h : CanApply p c) :
+    (applyProtocol p c h).state = p.targetState := rfl
+
+theorem applyProtocol_proteins (p : Protocol) (c : Cell) (h : CanApply p c) :
+    (applyProtocol p c h).proteins = c.proteins := rfl
+
+theorem canApply_applyProtocol (p q : Protocol) (c : Cell) (h : CanApply p c)
+    (hq : CanApply q c) : CanApply q (applyProtocol p c h) := hq
+
+theorem applyProtocol_idempotent (p : Protocol) (c : Cell) (h : CanApply p c)
+    (h' : CanApply p (applyProtocol p c h)) :
+    applyProtocol p (applyProtocol p c h) h' = applyProtocol p c h := rfl
+
+theorem applyProtocol_comp_state (p q : Protocol) (c : Cell) (hp : CanApply p c)
+    (hq : CanApply q (applyProtocol p c hp)) :
+    (applyProtocol q (applyProtocol p c hp) hq).state = q.targetState := rfl
+
+def oct4 : Protein := { seq := [], role := ProteinRole.Transcription }
+def somaticCell : Cell := { proteins := [oct4], state := CellState.Differentiated }
+
+theorem somatic_canApply_IPS : CanApply IPSProtocol somaticCell :=
+  (canApplyB_iff _ _).mp (by decide)
+
+theorem somatic_to_IPS :
+    (applyProtocol IPSProtocol somaticCell somatic_canApply_IPS).state = CellState.IPS := rfl
+
+theorem somatic_IPS_invariant :
+    CellInvariant (applyProtocol IPSProtocol somaticCell somatic_canApply_IPS) :=
+  applyProtocol_IPS_preserves somaticCell somatic_canApply_IPS
+
+/-! ============================================================
+  ## 6. Transcription & Protein Synthesis
+  ============================================================ -/
+
+inductive RNABase : Type
+  | A | U | G | C
+  deriving Repr, DecidableEq, Inhabited
+
+def dnaToRNA : Base → RNABase
+  | Base.A => RNABase.A
+  | Base.T => RNABase.U
+  | Base.G => RNABase.G
+  | Base.C => RNABase.C
+
+def rnaToDNA : RNABase → Base
+  | RNABase.A => Base.A
+  | RNABase.U => Base.T
+  | RNABase.G => Base.G
+  | RNABase.C => Base.C
+
+/-- Transcribes DNA bases (`T -> U`) while preserving non-DNA characters. -/
+def transcribe (s : String) : String :=
+  String.ofList <| s.toList.map fun c =>
+    match charToBase c with
+    | some b =>
+        match dnaToRNA b with
+        | RNABase.A => 'A'
+        | RNABase.U => 'U'
+        | RNABase.G => 'G'
+        | RNABase.C => 'C'
+    | none => c
+
+structure RNACodon where
+  b1 : RNABase
+  b2 : RNABase
+  b3 : RNABase
+  deriving Repr, DecidableEq
+
+def codonTranscribe (c : Codon) : RNACodon :=
+  ⟨dnaToRNA c.b1, dnaToRNA c.b2, dnaToRNA c.b3⟩
+
+def codonReverseTranscribe (c : RNACodon) : Codon :=
+  ⟨rnaToDNA c.b1, rnaToDNA c.b2, rnaToDNA c.b3⟩
+
+def rnaCodonToAA (c : RNACodon) : Option AminoAcid :=
+  codonToAA (codonReverseTranscribe c)
+
+structure TranslationResult where
+  seq : List AminoAcid
+  terminated : Bool
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Translates codons up to the first stop codon (`terminated = true` on stop). -/
+def translateCodons : List Codon → TranslationResult
+  | [] => { seq := [], terminated := false }
+  | c :: rest =>
+      match codonToAA c with
+      | none => { seq := [], terminated := true }
+      | some aa =>
+          let r := translateCodons rest
+          { seq := aa :: r.seq, terminated := r.terminated }
+
+/-- Materializes a `Protein` only when translation terminated cleanly. -/
+def synthesizeProtein (r : TranslationResult) (role : ProteinRole) : Option Protein :=
+  if r.terminated then some { seq := r.seq, role := role } else none
+
+def dnaToProtein (codons : List Codon) (role : ProteinRole) : Option Protein :=
+  synthesizeProtein (translateCodons codons) role
+
+def mRNAStability (codons : List Codon) : Nat := gcContentPerMille codons
+
+theorem mRNAStability_eq_gc (codons : List Codon) :
+    mRNAStability codons = gcContentPerMille codons := rfl
+
+theorem mRNAStability_bounded (codons : List Codon) :
+    mRNAStability codons ≤ 1000 := gcContent_bounded codons
+
+def isEfficient (codons : List Codon) : Prop :=
+  codons ≠ [] ∧ (translateCodons codons).terminated = true
+
+theorem dnaToRNA_roundtrip (b : Base) : rnaToDNA (dnaToRNA b) = b := by
+  cases b <;> rfl
+
+theorem transcribe_T_to_U : dnaToRNA Base.T = RNABase.U := rfl
+
+theorem codonTranscribe_roundtrip (c : Codon) :
+    codonReverseTranscribe (codonTranscribe c) = c := by
+  cases c with
+  | mk b1 b2 b3 =>
+    simp [codonTranscribe, codonReverseTranscribe, dnaToRNA_roundtrip]
+
+theorem rnaCodonToAA_eq (c : Codon) :
+    rnaCodonToAA (codonTranscribe c) = codonToAA c := rfl
+
+theorem translate_nil : translateCodons [] = { seq := [], terminated := false } := rfl
+
+theorem translate_stop_single :
+    translateCodons [stopCodon] = { seq := [], terminated := true } := rfl
+
+theorem translate_stop_head (rest : List Codon) :
+    (translateCodons (stopCodon :: rest)).terminated = true := rfl
+
+theorem translate_stop_head_seq (rest : List Codon) :
+    (translateCodons (stopCodon :: rest)).seq = [] := rfl
+
+theorem translate_not_terminated_of_no_stop (codons : List Codon)
+    (h : ∀ c ∈ codons, ¬ IsStopCodon c) :
+    (translateCodons codons).terminated = false := by
+  induction codons with
+  | nil => rfl
+  | cons c rest ih =>
+      have hc : ¬ IsStopCodon c := h c (by simp)
+      have hrest : ∀ c' ∈ rest, ¬ IsStopCodon c' := fun c' hc' => h c' (by simp [hc'])
+      have hAA : codonToAA c ≠ none := by
+        intro hnone
+        exact hc ((codonToAA_eq_none_iff c).mp hnone)
+      simp [translateCodons, hAA, ih hrest]
+
+theorem translate_length_le (codons : List Codon) :
+    (translateCodons codons).seq.length ≤ codons.length := by
+  induction codons with
+  | nil => simp [translateCodons]
+  | cons c rest ih =>
+      cases hc : codonToAA c with
+      | none => simp [translateCodons, hc]
+      | some aa =>
+          simp [translateCodons, hc]
+          exact Nat.le_succ_of_le ih
+
+theorem synthesize_none_of_not_terminated (r : TranslationResult)
+    (h : r.terminated = false) (role : ProteinRole) :
+    synthesizeProtein r role = none := by
+  simp [synthesizeProtein, h]
+
+theorem synthesize_some_of_terminated (r : TranslationResult)
+    (h : r.terminated = true) (role : ProteinRole) :
+    synthesizeProtein r role = some { seq := r.seq, role := role } := by
+  simp [synthesizeProtein, h]
+
+theorem dnaToProtein_some_of_stop (codons : List Codon) (role : ProteinRole)
+    (h : codons ≠ [] ∧ (translateCodons codons).terminated = true) :
+    ∃ p, dnaToProtein codons role = some p := by
+  simp [dnaToProtein, synthesizeProtein, h.2]
+
+theorem synthesize_seq (r : TranslationResult) (role : ProteinRole)
+    (h : r.terminated = true) :
+    (synthesizeProtein r role).map (fun p => p.seq) = some r.seq := by
+  simp [synthesizeProtein, h]
+
+theorem synthesize_role (r : TranslationResult) (role : ProteinRole)
+    (h : r.terminated = true) :
+    (synthesizeProtein r role).map (fun p => p.role) = some role := by
+  simp [synthesizeProtein, h]
+
+theorem pipeline_sound (codons : List Codon) (role : ProteinRole) (p : Protein)
+    (h : dnaToProtein codons role = some p) :
+    p.seq = (translateCodons codons).seq ∧ p.role = role ∧ (translateCodons codons).terminated = true := by
+  unfold dnaToProtein synthesizeProtein at h
+  split at h
+  · injection h with hseq hrole
+    exact ⟨hseq, hrole, by assumption⟩
+  · simp at h
+
+theorem pipeline_complete (codons : List Codon) (role : ProteinRole)
+    (h : (translateCodons codons).terminated = true) :
+    ∃ p, dnaToProtein codons role = some p ∧ p.seq = (translateCodons codons).seq := by
+  exact ⟨{ seq := (translateCodons codons).seq, role := role }, by simp [dnaToProtein, synthesizeProtein, h], rfl⟩
+
+theorem dnaToProtein_decidable (codons : List Codon) (role : ProteinRole) :
+    (dnaToProtein codons role).isSome ↔ (translateCodons codons).terminated = true := by
+  constructor
+  · intro h
+    unfold dnaToProtein synthesizeProtein at h
+    split at h
+    · assumption
+    · simp at h
+  · intro h
+    unfold dnaToProtein synthesizeProtein
+    simp [h]
+
+def exampleCodons : List Codon :=
+  [⟨Base.A, Base.T, Base.G⟩, ⟨Base.G, Base.C, Base.T⟩, ⟨Base.T, Base.A, Base.A⟩]
+
+theorem example_translate :
+    translateCodons exampleCodons =
+      { seq := [AminoAcid.Met, AminoAcid.Ala], terminated := true } := rfl
+
+theorem example_synthesize :
+    dnaToProtein exampleCodons ProteinRole.Enzyme =
+      some { seq := [AminoAcid.Met, AminoAcid.Ala], role := ProteinRole.Enzyme } := rfl
+
+theorem example_transcribe :
+    transcribe "ATGGCTTAA" = "AUGGCUUAA" := by decide
+
+theorem example_gc_content :
+    gcContentPerMille exampleCodons = 444 := by decide
+
+theorem example_stability :
+    mRNAStability exampleCodons = 444 := by decide
+
+theorem example_pipeline_sound :
+    ∀ p, dnaToProtein exampleCodons ProteinRole.Enzyme = some p →
+      p.seq = [AminoAcid.Met, AminoAcid.Ala] := by
+  intro p h
+  exact (pipeline_sound exampleCodons ProteinRole.Enzyme p h).1
+
+/-! ============================================================
+  ## 7. Reverse Translation & mRNA Vaccine Design
+  ============================================================ -/
+
+/-- All codons encoding a given amino acid. -/
+def codonsFor (a : AminoAcid) : List Codon :=
+  allCodons.filter fun c => codonToAA c = some a
+
+theorem codonsFor_nonempty (a : AminoAcid) : (codonsFor a).length > 0 := by
+  unfold codonsFor
+  obtain ⟨c, hc⟩ := allAminoAcids_covered a
+  have hcIn : c ∈ allCodons.filter (fun c => codonToAA c = some a) := by
+    simp [hc, allCodons_complete c]
+  exact List.length_pos_of_mem hcIn
+
+/-- Selects a codon with maximum single-codon GC content from a non-empty list. -/
+def maxGCCodon : List Codon → Option Codon
+  | [] => none
+  | [c] => some c
+  | c :: r :: rest =>
+      match maxGCCodon (r :: rest) with
+      | none => some c
+      | some m => if gcContentPerMille [c] ≥ gcContentPerMille [m] then some c else some m
+
+theorem maxGCCodon_mem {l : List Codon} {m : Codon}
+    (h : maxGCCodon l = some m) : m ∈ l := by
+  induction l generalizing m with
+  | nil => simp [maxGCCodon] at h
+  | cons c rest ih =>
+      cases rest with
+      | nil =>
+          simp [maxGCCodon] at h
+          subst h
+          simp
+      | cons r rest' =>
+          simp only [maxGCCodon] at h
+          cases hrec : maxGCCodon (r :: rest') with
+          | none =>
+              rw [hrec] at h
+              simp at h
+              subst h
+              simp
+          | some m' =>
+              rw [hrec] at h
+              by_cases hge : gcContentPerMille [c] ≥ gcContentPerMille [m']
+              · simp [hge] at h
+                subst h
+                simp
+              · simp [hge] at h
+                subst h
+                exact List.mem_cons_of_mem c (ih hrec)
+
+theorem maxGCCodon_is_max {l : List Codon} {m : Codon} {x : Codon}
+    (hm : maxGCCodon l = some m) (hx : x ∈ l) :
+    gcContentPerMille [x] ≤ gcContentPerMille [m] := by
+  induction l generalizing m with
+  | nil => simp at hx
+  | cons c rest ih =>
+      cases rest with
+      | nil =>
+          simp [maxGCCodon] at hm
+          simp at hx
+          subst hm hx
+          omega
+      | cons r rest' =>
+          simp only [maxGCCodon] at hm
+          cases hrec : maxGCCodon (r :: rest') with
+          | none =>
+              rw [hrec] at hm
+              simp at hm
+              subst hm
+              simp at hx
+              cases hx with
+              | inl hxc => subst hxc; omega
+              | inr hxr =>
+                  have hmem := maxGCCodon_mem hrec
+                  simp at hmem
+          | some m' =>
+              rw [hrec] at hm
+              simp at hx
+              by_cases hge : gcContentPerMille [c] ≥ gcContentPerMille [m']
+              · simp [hge] at hm
+                subst hm
+                cases hx with
+                | inl hxc => subst hxc; omega
+                | inr hxr =>
+                    have hle := ih hrec hxr
+                    omega
+              · simp [hge] at hm
+                subst hm
+                cases hx with
+                | inl hxc => subst hxc; omega
+                | inr hxr => exact ih hrec hxr
+
+/-- Deterministic optimal codon selector for an amino acid. -/
+def bestCodonFor (a : AminoAcid) : Codon :=
+  match maxGCCodon (codonsFor a) with
+  | none => startCodon
+  | some c => c
+
+theorem bestCodonFor_mem (a : AminoAcid) :
+    bestCodonFor a ∈ codonsFor a ∨ codonsFor a = [] := by
+  unfold bestCodonFor
+  cases h : maxGCCodon (codonsFor a) with
+  | none =>
+      right
+      by_contra hne
+      have hpos := codonsFor_nonempty a
+      have hne_cons : ∃ x xs, codonsFor a = x :: xs := by
+        cases hc : codonsFor a with
+        | nil => exact absurd hc hne
+        | cons x xs => exact ⟨x, xs, rfl⟩
+      obtain ⟨x, xs, hxs⟩ := hne_cons
+      cases xs with
+      | nil =>
+          rw [hxs] at h
+          simp [maxGCCodon] at h
+      | cons y ys =>
+          rw [hxs] at h
+          simp only [maxGCCodon] at h
+          cases h2 : maxGCCodon (y :: ys) <;> rw [h2] at h <;> split at h <;> simp at h
+  | some c => left; exact maxGCCodon_mem h
+
+theorem bestCodonFor_correct (a : AminoAcid) :
+    codonToAA (bestCodonFor a) = some a := by
+  have hne : codonsFor a ≠ [] := by
+    have hpos := codonsFor_nonempty a
+    cases h : codonsFor a with
+    | nil => simp [h] at hpos
+    | cons _ _ => simp
+  have hmem : bestCodonFor a ∈ codonsFor a := by
+    cases bestCodonFor_mem a with
+    | inl hm => exact hm
+    | inr hempty => exact absurd hempty hne
+  unfold codonsFor at hmem
+  simp at hmem
+  exact hmem.2
+
+theorem bestCodonFor_is_max (a : AminoAcid) (x : Codon)
+    (hx : codonToAA x = some a) :
+    gcContentPerMille [x] ≤ gcContentPerMille [bestCodonFor a] := by
+  have hxIn : x ∈ codonsFor a := by
+    unfold codonsFor
+    simp [hx, allCodons_complete x]
+  unfold bestCodonFor
+  cases h : maxGCCodon (codonsFor a) with
+  | none =>
+      have hne : codonsFor a ≠ [] := by
+        have hpos := codonsFor_nonempty a
+        cases hc : codonsFor a with
+        | nil => simp [hc] at hpos
+        | cons _ _ => simp
+      cases hc : codonsFor a with
+      | nil => exact absurd hc hne
+      | cons y ys =>
+          cases ys with
+          | nil =>
+              rw [hc] at h
+              simp [maxGCCodon] at h
+          | cons z zs =>
+              rw [hc] at h
+              simp only [maxGCCodon] at h
+              cases h2 : maxGCCodon (z :: zs) <;> rw [h2] at h <;> split at h <;> simp at h
+  | some m =>
+      exact maxGCCodon_is_max h hxIn
+
+def chooseCodonFor (a : AminoAcid) : Codon := bestCodonFor a
+
+theorem chooseCodonFor_correct (a : AminoAcid) :
+    codonToAA (chooseCodonFor a) = some a :=
+  bestCodonFor_correct a
+
+/-- Reverse-translates a peptide sequence into a sense codon sequence. -/
+def reverseTranslate : List AminoAcid → List Codon
+  | [] => []
+  | a :: rest => chooseCodonFor a :: reverseTranslate rest
+
+/-- Specification witness for `reverseTranslate`. -/
+def reverseTranslateSpec : PipelineSpec (List AminoAcid) (List Codon) :=
+  PipelineSpec.ofFun reverseTranslate
+
+theorem reverseTranslate_length (aas : List AminoAcid) :
+    (reverseTranslate aas).length = aas.length := by
+  induction aas with
+  | nil => rfl
+  | cons a rest ih => simp [reverseTranslate, ih]
+
+theorem reverseTranslate_correct (aas : List AminoAcid) :
+    (reverseTranslate aas).map codonToAA = aas.map some := by
+  induction aas with
+  | nil => rfl
+  | cons a rest ih =>
+      simp [reverseTranslate, chooseCodonFor_correct a, ih]
+
+theorem reverseTranslate_all_sense (aas : List AminoAcid) :
+    ∀ c ∈ reverseTranslate aas, ¬ IsStopCodon c := by
+  intro c hc
+  induction aas with
+  | nil => simp [reverseTranslate] at hc
+  | cons a rest ih =>
+      simp [reverseTranslate] at hc
+      cases hc with
+      | inl hceq =>
+          subst hceq
+          intro hstop
+          have hAA := chooseCodonFor_correct a
+          rw [(codonToAA_eq_none_iff _).mpr hstop] at hAA
+          simp at hAA
+      | inr hcrest =>
+          exact ih hcrest
+
+theorem translate_append_stop_terminates (codons : List Codon)
+    (h : ∀ c ∈ codons, ¬ IsStopCodon c) :
+    (translateCodons (codons ++ [stopCodon])).terminated = true := by
+  induction codons with
+  | nil => rfl
+  | cons c rest ih =>
+      have hc : ¬ IsStopCodon c := h c (by simp)
+      have hrest : ∀ c' ∈ rest, ¬ IsStopCodon c' := fun c' hc' => h c' (by simp [hc'])
+      have hAA : codonToAA c ≠ none := by
+        intro hnone
+        exact hc ((codonToAA_eq_none_iff c).mp hnone)
+      simp [List.cons_append, translateCodons, hAA, ih hrest]
+
+def codonsToMRNA (codons : List Codon) : String :=
+  (codons.map fun c => codonToString (codonTranscribe c)).foldl (· ++ ·) ""
+
+def designVaccineMRNA (aas : List AminoAcid) : String :=
+  let codons := reverseTranslate aas ++ [stopCodon]
+  codonsToMRNA codons
+
+theorem designVaccine_ends_with_stop (aas : List AminoAcid) :
+    (reverseTranslate aas ++ [stopCodon]).getLast? = some stopCodon := by
+  simp
+
+theorem designVaccine_terminates (aas : List AminoAcid) :
+    (translateCodons (reverseTranslate aas ++ [stopCodon])).terminated = true :=
+  translate_append_stop_terminates _ (reverseTranslate_all_sense aas)
+
+theorem designVaccine_synthesizes (aas : List AminoAcid) :
+    ∃ p, dnaToProtein (reverseTranslate aas ++ [stopCodon]) ProteinRole.Enzyme = some p := by
+  apply dnaToProtein_some_of_stop
+  constructor
+  · cases aas with
+    | nil => simp
+    | cons _ _ => simp [reverseTranslate]
+  · exact designVaccine_terminates aas
+
+def vaccineGC (aas : List AminoAcid) : Nat :=
+  gcContentPerMille (reverseTranslate aas ++ [stopCodon])
+
+theorem vaccineGC_bounded (aas : List AminoAcid) : vaccineGC aas ≤ 1000 :=
+  gcContent_bounded _
+
+def vaccineStability (aas : List AminoAcid) : Nat :=
+  mRNAStability (reverseTranslate aas ++ [stopCodon])
+
+theorem vaccineStability_bounded (aas : List AminoAcid) : vaccineStability aas ≤ 1000 :=
+  mRNAStability_bounded _
+
+theorem translate_seq_append_stop (codons : List Codon)
+    (h : ∀ c ∈ codons, ¬ IsStopCodon c) :
+    (translateCodons (codons ++ [stopCodon])).seq =
+      codons.filterMap codonToAA := by
+  induction codons with
+  | nil => rfl
+  | cons c rest ih =>
+      have hc : ¬ IsStopCodon c := h c (by simp)
+      have hrest : ∀ c' ∈ rest, ¬ IsStopCodon c' := fun c' hc' => h c' (by simp [hc'])
+      obtain ⟨aa, haa⟩ := codonToAA_isSome hc
+      simp [List.cons_append, translateCodons, haa, ih hrest]
+
+theorem designVaccine_roundtrip_clean (aas : List AminoAcid) :
+    (translateCodons (reverseTranslate aas ++ [stopCodon])).seq = aas := by
+  rw [translate_seq_append_stop _ (reverseTranslate_all_sense aas)]
+  induction aas with
+  | nil => rfl
+  | cons a rest ih =>
+      simp [reverseTranslate, chooseCodonFor_correct a, ih]
+
+def exampleAAs : List AminoAcid := [AminoAcid.Met, AminoAcid.Ala]
+
+theorem example_reverseTranslate :
+    reverseTranslate exampleAAs =
+      [chooseCodonFor AminoAcid.Met, chooseCodonFor AminoAcid.Ala] := rfl
+
+theorem example_designVaccine :
+    designVaccineMRNA exampleAAs =
+      codonsToMRNA (reverseTranslate exampleAAs ++ [stopCodon]) := rfl
+
+def exampleVaccineGC : Nat :=
+  gcContentPerMille (reverseTranslate exampleAAs ++ [stopCodon])
+
+theorem exampleVaccineGC_bounded : exampleVaccineGC ≤ 1000 :=
+  gcContent_bounded _
+
+def exampleVaccineStability : Nat :=
+  mRNAStability (reverseTranslate exampleAAs ++ [stopCodon])
+
+theorem exampleVaccineStability_bounded : exampleVaccineStability ≤ 1000 :=
+  mRNAStability_bounded _
+
+theorem exampleVaccine_roundtrip :
+    (translateCodons (reverseTranslate exampleAAs ++ [stopCodon])).seq = exampleAAs :=
+  designVaccine_roundtrip_clean exampleAAs
+
+theorem exampleVaccine_terminates :
+    (translateCodons (reverseTranslate exampleAAs ++ [stopCodon])).terminated = true :=
+  designVaccine_terminates exampleAAs
+
+/-! ============================================================
+  ## 8. Personalized Vaccine Pipeline, Structure & Evasion
+  ============================================================ -/
+
+inductive HLA : Type
+  | A0201 | A2402 | B0702 | C0702 | Other
+  deriving Repr, DecidableEq, Inhabited
+
+structure Patient where
+  hla : List HLA
+  mutations : List AminoAcid
+  deriving Repr
+
+structure Neoantigen where
+  seq : List AminoAcid
+  isMutated : Bool
+  deriving Repr
+
+def isValidNeoantigen (n : Neoantigen) : Prop :=
+  n.isMutated = true ∧ n.seq ≠ []
+
+structure Epitope where
+  seq : List AminoAcid
+  hla : HLA
+  deriving Repr, DecidableEq
+
+def isEpitopeLength (e : Epitope) : Prop :=
+  8 ≤ e.seq.length ∧ e.seq.length ≤ 11
+
+/-- Heuristic HLA binding score (`0..900`) for epitope prioritization. -/
+def hlaBindingScore (e : Epitope) : Nat :=
+  let base := if e.seq.length = 9 then 800 else 500
+  let bonus := if e.hla = HLA.A0201 then 100 else 0
+  base + bonus
+
+theorem hlaBindingScore_bounded (e : Epitope) :
+    hlaBindingScore e ≤ 1000 := by
+  unfold hlaBindingScore
+  by_cases h1 : e.seq.length = 9 <;> by_cases h2 : e.hla = HLA.A0201 <;> simp [h1, h2]
+
+def isImmunogenic (e : Epitope) : Prop :=
+  hlaBindingScore e ≥ 700
+
+instance (e : Epitope) : Decidable (isImmunogenic e) := by
+  unfold isImmunogenic
+  infer_instance
+
+def linkerGPGPG : List AminoAcid :=
+  [AminoAcid.Gly, AminoAcid.Pro, AminoAcid.Gly, AminoAcid.Pro, AminoAcid.Gly]
+
+def linkerAAY : List AminoAcid :=
+  [AminoAcid.Ala, AminoAcid.Ala, AminoAcid.Tyr]
+
+/-- Concatenates candidate epitopes separated by `GPGPG` linkers. -/
+def buildMultiEpitope : List Epitope → List AminoAcid
+  | [] => []
+  | [e] => e.seq
+  | e :: rest => e.seq ++ linkerGPGPG ++ buildMultiEpitope rest
+
+theorem buildMultiEpitope_nil : buildMultiEpitope [] = [] := rfl
+
+theorem buildMultiEpitope_single (e : Epitope) :
+    buildMultiEpitope [e] = e.seq := rfl
+
+theorem buildMultiEpitope_contains (epis : List Epitope) (e : Epitope)
+    (h : e ∈ epis) : ∃ pre post, buildMultiEpitope epis = pre ++ e.seq ++ post := by
+  induction epis with
+  | nil => simp at h
+  | cons e' rest ih =>
+      cases rest with
+      | nil =>
+          simp at h
+          subst h
+          exact ⟨[], [], by simp [buildMultiEpitope]⟩
+      | cons r rest' =>
+          simp only [buildMultiEpitope]
+          by_cases heq : e = e'
+          · subst heq
+            exact ⟨[], linkerGPGPG ++ buildMultiEpitope (r :: rest'), by simp⟩
+          · have hIn : e ∈ (r :: rest') := by
+              simp at h
+              cases h with
+              | inl hl => exact absurd hl heq
+              | inr hr => exact hr
+            obtain ⟨pre, post, hEq⟩ := ih hIn
+            exact ⟨e'.seq ++ linkerGPGPG ++ pre, post, by simp [hEq, List.append_assoc]⟩
+
+structure UTR where
+  seq : List Codon
+  efficiency : Nat
+  deriving Repr
+
+def utrEfficiency_bounded (u : UTR) : Prop := u.efficiency ≤ 1000
+
+def optimalUTR : UTR :=
+  { seq := [⟨Base.G, Base.C, Base.A⟩, ⟨Base.G, Base.C, Base.A⟩],
+    efficiency := 900 }
+
+theorem optimalUTR_efficiency : optimalUTR.efficiency = 900 := rfl
+
+theorem optimalUTR_bounded : utrEfficiency_bounded optimalUTR := by
+  simp [utrEfficiency_bounded, optimalUTR]
+
+def polyATail (n : Nat) : List Codon :=
+  List.replicate n ⟨Base.A, Base.A, Base.A⟩
+
+theorem polyATail_length (n : Nat) : (polyATail n).length = n := by
+  simp [polyATail]
+
+inductive Cap : Type
+  | Cap0 | Cap1 | Cap2
+  deriving Repr, DecidableEq
+
+def capStability (c : Cap) : Nat :=
+  match c with
+  | Cap.Cap0 => 500
+  | Cap.Cap1 => 800
+  | Cap.Cap2 => 900
+
+theorem capStability_bounded (c : Cap) : capStability c ≤ 1000 := by
+  cases c <;> decide
+
+structure VaccineMRNA where
+  cap : Cap
+  utr5 : UTR
+  coding : List Codon
+  utr3 : UTR
+  polyA : Nat
+  deriving Repr
+
+def vaccineTotalStability (v : VaccineMRNA) : Nat :=
+  (capStability v.cap + v.utr5.efficiency + mRNAStability v.coding) / 3
+
+theorem vaccineTotalStability_bounded (v : VaccineMRNA)
+    (hUTR : v.utr5.efficiency ≤ 1000) :
+    vaccineTotalStability v ≤ 1000 := by
+  unfold vaccineTotalStability
+  have h1 := capStability_bounded v.cap
+  have h2 := mRNAStability_bounded v.coding
+  omega
+
+def extractNeoantigens (p : Patient) : List Neoantigen :=
+  match p.mutations with
+  | [] => []
+  | _ => [{ seq := p.mutations, isMutated := true }]
+
+def neoantigenToEpitope (n : Neoantigen) (hla : HLA) : Epitope :=
+  { seq := n.seq, hla := hla }
+
+/-- Filters epitopes matching both patient HLA alleles and immunogenicity threshold. -/
+def selectEpitopesForPatient (p : Patient) (epis : List Epitope) : List Epitope :=
+  epis.filter fun e => decide (e.hla ∈ p.hla) && decide (isImmunogenic e)
+
+theorem selectEpitopes_immunogenic (p : Patient) (epis : List Epitope) :
+    ∀ e ∈ selectEpitopesForPatient p epis, isImmunogenic e := by
+  intro e he
+  unfold selectEpitopesForPatient at he
+  simp at he
+  exact he.2
+
+theorem selectEpitopes_hla (p : Patient) (epis : List Epitope) :
+    ∀ e ∈ selectEpitopesForPatient p epis, e.hla ∈ p.hla := by
+  intro e he
+  unfold selectEpitopesForPatient at he
+  simp at he
+  exact he.1
+
+/-- Builds a structured `VaccineMRNA` construct for a patient and candidate epitopes. -/
+def designPersonalizedVaccine (p : Patient) (epis : List Epitope) : VaccineMRNA :=
+  let selected := selectEpitopesForPatient p epis
+  let multi := buildMultiEpitope selected
+  let codons := reverseTranslate multi
+  { cap := Cap.Cap1,
+    utr5 := optimalUTR,
+    coding := codons ++ [stopCodon],
+    utr3 := optimalUTR,
+    polyA := 120 }
+
+theorem personalizedVaccine_terminates (p : Patient) (epis : List Epitope) :
+    (translateCodons (designPersonalizedVaccine p epis).coding).terminated = true := by
+  unfold designPersonalizedVaccine
+  simp
+  exact designVaccine_terminates _
+
+theorem personalizedVaccine_synthesizes (p : Patient) (epis : List Epitope) :
+    ∃ prot, dnaToProtein (designPersonalizedVaccine p epis).coding ProteinRole.Enzyme = some prot := by
+  apply dnaToProtein_some_of_stop
+  constructor
+  · unfold designPersonalizedVaccine
+    simp
+    cases h : reverseTranslate (buildMultiEpitope (selectEpitopesForPatient p epis)) with
+    | nil => simp
+    | cons _ _ => simp
+  · exact personalizedVaccine_terminates p epis
+
+/-- Deviation-based immune evasion score centered at `500` per-mille GC content (`0..1000`). -/
+def immuneEvasionScore (codons : List Codon) : Nat :=
+  let gc := gcContentPerMille codons
+  if gc ≤ 500 then 1000 - (500 - gc) else 1000 - (gc - 500)
+
+theorem immuneEvasionScore_bounded (codons : List Codon) :
+    immuneEvasionScore codons ≤ 1000 := by
+  unfold immuneEvasionScore
+  split <;> omega
+
+theorem immuneEvasion_max_at_500 (codons : List Codon)
+    (h : gcContentPerMille codons = 500) :
+    immuneEvasionScore codons = 1000 := by
+  unfold immuneEvasionScore
+  simp [h]
+
+def personalizedVaccine_evasion (p : Patient) (epis : List Epitope) : Nat :=
+  immuneEvasionScore (designPersonalizedVaccine p epis).coding
+
+/-! ============================================================
+  ## 9. Reference Scenario: Patient A
+  ============================================================ -/
+
+def patientA : Patient :=
+  { hla := [HLA.A0201, HLA.A2402], mutations := [AminoAcid.Met, AminoAcid.Ala, AminoAcid.Gly] }
+
+def epitopeA1 : Epitope :=
+  { seq := [AminoAcid.Met, AminoAcid.Ala, AminoAcid.Gly, AminoAcid.Ser, AminoAcid.Thr, AminoAcid.Val, AminoAcid.Leu, AminoAcid.Ile, AminoAcid.Phe],
+    hla := HLA.A0201 }
+
+def epitopeA2 : Epitope :=
+  { seq := [AminoAcid.Ala, AminoAcid.Gly, AminoAcid.Ser, AminoAcid.Thr, AminoAcid.Val, AminoAcid.Leu, AminoAcid.Ile, AminoAcid.Phe, AminoAcid.Tyr],
+    hla := HLA.A2402 }
+
+def allEpitopesA : List Epitope := [epitopeA1, epitopeA2]
+
+theorem epitopeA1_immunogenic : isImmunogenic epitopeA1 := by
+  unfold isImmunogenic, hlaBindingScore
+  simp [epitopeA1]
+
+theorem epitopeA2_immunogenic : isImmunogenic epitopeA2 := by
+  unfold isImmunogenic, hlaBindingScore
+  simp [epitopeA2]
+
+theorem patientA_vaccine_terminates :
+    (translateCodons (designPersonalizedVaccine patientA allEpitopesA).coding).terminated = true :=
+  personalizedVaccine_terminates patientA allEpitopesA
+
+theorem patientA_vaccine_synthesizes :
+    ∃ prot, dnaToProtein (designPersonalizedVaccine patientA allEpitopesA).coding ProteinRole.Enzyme = some prot :=
+  personalizedVaccine_synthesizes patientA allEpitopesA
+
+theorem patientA_vaccine_stability_bounded :
+    vaccineTotalStability (designPersonalizedVaccine patientA allEpitopesA) ≤ 1000 := by
+  apply vaccineTotalStability_bounded
+  unfold designPersonalizedVaccine
+  simp [optimalUTR]
+
+def patientA_vaccineMRNA : VaccineMRNA :=
+  designPersonalizedVaccine patientA allEpitopesA
+
+theorem patientA_vaccine_cap : patientA_vaccineMRNA.cap = Cap.Cap1 := rfl
+theorem patientA_vaccine_polyA : patientA_vaccineMRNA.polyA = 120 := rfl
+
+end Bio
+

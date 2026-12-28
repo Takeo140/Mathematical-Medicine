@@ -79,6 +79,8 @@ To check the logical consistency and verify all Lean theorems locally, execute:
 lake build
 
 
+```
+
 ## Maintenance Status & Disclaimer
 
 This repository is published **as-is for archival and reference purposes only**. It is not actively maintained and will not receive future updates.

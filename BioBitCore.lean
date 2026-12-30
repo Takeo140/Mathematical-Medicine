@@ -551,3 +551,279 @@ theorem missing_factor_blocks_ips :
   decide
 
 end BioBitIPS
+
+
+/-! ============================================================
+  ## Layer 5: Cross-layer refinement lemmas
+
+  The declarations above are unchanged.  This layer records the
+  specification-level consequences that clients of Layers 1-4
+  most often need: injectivity of codon packing, an exact
+  characterisation of stop codons and of the valid amino-acid
+  codes, length accounting for synthesis / bit streams / GC
+  content / designed constructs, an end-to-end correctness
+  statement for `manufactureMRNAVaccine`, the equivalence of
+  "zero mismatches" and "intact duplex", repair length and
+  idempotence, parity detection at every codon position, and a
+  general (not just sampled) characterisation of when iPS
+  induction succeeds or is blocked.  Core Lean only; no `sorry`
+  and no new axioms.
+  ============================================================ -/
+namespace BioBitRefinements
+
+open BioBitCore BioBitMRNA BioBitDupRepair BioBitIPS
+
+/-- Codon packing is injective in each of the three positions. -/
+theorem packCodon6_inj {b1 b2 b3 c1 c2 c3 : Nuc2}
+    (h : packCodon6 b1 b2 b3 = packCodon6 c1 c2 c3) :
+    b1 = c1 ∧ b2 = c2 ∧ b3 = c3 := by
+  have h2 := congrArg unpackCodon6 h
+  simp [pack_unpack_codon6] at h2
+  exact h2
+
+/-- Packing the three fields of a codon reconstructs the codon,
+    so `packCodon6` and `unpackCodon6` are inverse operations. -/
+theorem pack_unpackCodon6 (c : Codon6) :
+    packCodon6 (unpackCodon6 c).1 (unpackCodon6 c).2.1 (unpackCodon6 c).2.2 = c := by
+  revert c
+  decide
+
+/-- In this 2-bit encoding T and U share a code, so transcription
+    is the identity on codon words. -/
+theorem transcribeCodon6_id (c : Codon6) : transcribeCodon6 c = c := by
+  unfold transcribeCodon6
+  bv_decide
+
+/-- Exactly three codons are stops: UAA, UAG and UGA. -/
+theorem codon6ToAA5_eq_none_iff (c : Codon6) :
+    codon6ToAA5 c = none ↔
+      c = 0b010000#6 ∨ c = 0b010010#6 ∨ c = 0b011000#6 := by
+  revert c
+  decide
+
+/-- Every amino acid produced by translation has a valid code
+    in the range 1 to 20. -/
+theorem codon6ToAA5_some_code_range (c : Codon6) (aa : AA5)
+    (h : codon6ToAA5 c = some aa) :
+    1 ≤ aa.toNat ∧ aa.toNat ≤ 20 := by
+  revert c aa
+  decide
+
+/-- A codon list with no stop codon synthesises one amino acid
+    per codon and does not terminate early. -/
+theorem synthesizeAA5FromDNA_no_stop (cs : List Codon6)
+    (h : ∀ c ∈ cs, codon6ToAA5 (transcribeCodon6 c) ≠ none) :
+    (synthesizeAA5FromDNA cs).chain.length = cs.length ∧
+      (synthesizeAA5FromDNA cs).terminated = false := by
+  induction cs with
+  | nil => simp [synthesizeAA5FromDNA]
+  | cons c rest ih =>
+      have hc := h c (by simp)
+      have hrest := ih (fun x hx => h x (List.mem_cons_of_mem c hx))
+      cases hcod : codon6ToAA5 (transcribeCodon6 c) with
+      | none => exact absurd hcod hc
+      | some _ => simp [synthesizeAA5FromDNA, hcod, hrest]
+
+theorem codon6ToBitStream_length (c : Codon6) :
+    (codon6ToBitStream c).length = 6 := by
+  simp [codon6ToBitStream]
+
+theorem codon6ListToBitStream_length (cs : List Codon6) :
+    (codon6ListToBitStream cs).length = 6 * cs.length := by
+  induction cs with
+  | nil => rfl
+  | cons c rest ih =>
+      simp [codon6ListToBitStream, codon6ToBitStream_length, ih]
+      omega
+
+/-- A codon contributes at most three GC bases. -/
+theorem gcCountCodon6_le (c : Codon6) : gcCountCodon6 c ≤ 3 := by
+  revert c
+  decide
+
+theorem countGC6List_le (cs : List Codon6) :
+    countGC6List cs ≤ 3 * cs.length := by
+  induction cs with
+  | nil => simp [countGC6List]
+  | cons c rest ih =>
+      simp only [countGC6List, List.length_cons]
+      have hc := gcCountCodon6_le c
+      omega
+
+/-- Reverse translation fails exactly for codes outside 1..20,
+    so it succeeds for every genuine amino-acid code. -/
+theorem selectHighGCCodonForAA5_eq_none_iff (aa : AA5) :
+    selectHighGCCodonForAA5 aa = none ↔ aa.toNat = 0 ∨ 20 < aa.toNat := by
+  revert aa
+  decide
+
+/-- Every codon chosen by reverse translation contains at least
+    one GC base (the GC bias is never vacuous). -/
+theorem selectHighGCCodonForAA5_gc_pos (aa : AA5) (c : Codon6)
+    (h : selectHighGCCodonForAA5 aa = some c) :
+    1 ≤ gcCountCodon6 c := by
+  revert aa c
+  decide
+
+/-- A designed construct has one codon per antigen residue plus
+    the terminal stop codon. -/
+theorem designGo_length (antigen : List AA5) (cs : List Codon6)
+    (h : designGo antigen = some cs) :
+    cs.length = antigen.length + 1 := by
+  induction antigen generalizing cs with
+  | nil =>
+      simp [designGo] at h
+      subst h
+      rfl
+  | cons a rest ih =>
+      simp only [designGo] at h
+      cases ha : selectHighGCCodonForAA5 a with
+      | none => simp [ha] at h
+      | some c =>
+          cases hrest : designGo rest with
+          | none => simp [ha, hrest] at h
+          | some subCs =>
+              simp only [ha, hrest, Option.some.injEq] at h
+              subst h
+              simp [ih subCs hrest]
+
+/-- End-to-end correctness of manufacture: the construct stores
+    the requested antigen, its codons translate back to exactly
+    that antigen followed by a stop, its bit stream decodes back
+    to its codons, and its length is antigen length plus stop. -/
+theorem manufactureMRNAVaccine_spec (antigen : List AA5)
+    (v : VaccineConstruct) (h : manufactureMRNAVaccine antigen = some v) :
+    v.antigenSeq = antigen ∧
+      translateMRNACodons v.codonSeq = (antigen, true) ∧
+      bitStreamToCodon6List v.mrnaBits = some v.codonSeq ∧
+      v.codonSeq.length = antigen.length + 1 := by
+  unfold manufactureMRNAVaccine designMRNACodons at h
+  cases hd : designGo antigen with
+  | none => simp [hd] at h
+  | some cs =>
+      simp only [hd, Option.some.injEq] at h
+      subst h
+      exact ⟨rfl, translateMRNACodons_designGo antigen cs hd,
+        codon6List_bitStream_roundtrip cs, designGo_length antigen cs hd⟩
+
+/-- Complementation has no fixed point: a base never pairs
+    with itself. -/
+theorem complementNuc2_ne_self (b : Nuc2) : complementNuc2 b ≠ b := by
+  revert b
+  decide
+
+/-- "Zero mismatches" and "intact duplex" are the same
+    predicate, including for strands of different lengths. -/
+theorem countMismatches2_eq_zero_iff (ts ns : List Nuc2) :
+    countMismatches2 ts ns = 0 ↔ isDuplexIntact2 ts ns = true := by
+  induction ts generalizing ns with
+  | nil => cases ns <;> simp [countMismatches2, isDuplexIntact2]
+  | cons t ts ih =>
+      cases ns with
+      | nil => simp [countMismatches2, isDuplexIntact2]
+      | cons n ns =>
+          by_cases hm : isBasePairMatch2 t n = true <;>
+            simp [countMismatches2, isDuplexIntact2, hm, ih]
+
+/-- Repair never invents or drops positions beyond the shorter
+    of the two strands. -/
+theorem repairStrand2_length (ts ns : List Nuc2) :
+    (repairStrand2 ts ns).length = min ts.length ns.length := by
+  induction ts generalizing ns with
+  | nil => simp [repairStrand2]
+  | cons t ts ih =>
+      cases ns with
+      | nil => simp [repairStrand2]
+      | cons n ns =>
+          simp only [repairStrand2, List.length_cons, ih]
+          omega
+
+/-- Repairing an already repaired duplex changes nothing. -/
+theorem repairDuplex2_idempotent (d : Duplex2)
+    (hlen : d.template.length = d.nascent.length) :
+    repairDuplex2 (repairDuplex2 d) = repairDuplex2 d := by
+  have h1 : repairStrand2 d.template d.nascent =
+      complementStrand2 d.template :=
+    repairStrand2_restores_complement d.template d.nascent hlen
+  have hlen2 : d.template.length = (complementStrand2 d.template).length := by
+    simp [complementStrand2]
+  have h2 : repairStrand2 d.template (complementStrand2 d.template) =
+      complementStrand2 d.template :=
+    repairStrand2_restores_complement d.template _ hlen2
+  simp [repairDuplex2, h1, h2]
+
+/-- Parity detects a single-base mutation at the second codon
+    position (the first position is `single_base_mutation_detected_by_parity`). -/
+theorem single_base_mutation_detected_by_parity_mid
+    (b1 b2 b3 b2' : Nuc2) (hmut : b2' ≠ b2) :
+    verifyCodonParity (packCodon6 b1 b2' b3)
+      (codonParity2 (packCodon6 b1 b2 b3)) = false := by
+  revert b1 b2 b3 b2' hmut
+  decide
+
+/-- Parity detects a single-base mutation at the third codon position. -/
+theorem single_base_mutation_detected_by_parity_last
+    (b1 b2 b3 b3' : Nuc2) (hmut : b3' ≠ b3) :
+    verifyCodonParity (packCodon6 b1 b2 b3')
+      (codonParity2 (packCodon6 b1 b2 b3)) = false := by
+  revert b1 b2 b3 b3' hmut
+  decide
+
+/-- Delivering factors can only add required bits, never remove them. -/
+theorem deliverFactors8_preserves_hasAllBits8 (cell : BitCell)
+    (deliveryMask mask : FactorBits8)
+    (h : hasAllBits8 cell.factors mask = true) :
+    hasAllBits8 (deliverFactors8 cell deliveryMask).factors mask = true := by
+  unfold deliverFactors8 hasAllBits8 at h ⊢
+  bv_decide
+
+theorem clearMycBit_idempotent (f : FactorBits8) :
+    clearMycBit (clearMycBit f) = clearMycBit f := by
+  unfold clearMycBit
+  bv_decide
+
+/-- General success criterion for iPS induction: any somatic cell
+    whose combined factors contain the OSK core reaches the iPS
+    phase, with the pluripotent and somatic-unlock bits set. -/
+theorem induceIPSFromSomatic_reaches_ips (cell : BitCell)
+    (deliveryMask : FactorBits8)
+    (hphase : cell.phase = phaseSomatic)
+    (hOSK : hasAllBits8 (cell.factors ||| deliveryMask) coreOSKMask = true) :
+    (induceIPSFromSomatic cell deliveryMask).phase = phaseIPS ∧
+      hasAllBits8 (induceIPSFromSomatic cell deliveryMask).factors
+        bitPluripotent = true ∧
+      hasAllBits8 (induceIPSFromSomatic cell deliveryMask).factors
+        bitSomaticUnlock = true := by
+  have hUnlocked :
+      hasAllBits8 ((cell.factors ||| deliveryMask) ||| bitSomaticUnlock)
+        coreOSKMask = true := by
+    unfold hasAllBits8 coreOSKMask bitOct4 bitSox2 bitKlf4 bitSomaticUnlock at hOSK ⊢
+    bv_decide
+  have key : induceIPSFromSomatic cell deliveryMask =
+      { factors := ((cell.factors ||| deliveryMask) ||| bitSomaticUnlock)
+          ||| bitPluripotent,
+        phase := phaseIPS } := by
+    simp [induceIPSFromSomatic, deliverFactors8, stepToReprogramming,
+      stepToIPS, hphase, hUnlocked]
+  rw [key]
+  refine ⟨rfl, ?_, ?_⟩ <;>
+    unfold hasAllBits8 bitPluripotent bitSomaticUnlock <;> bv_decide
+
+/-- General blocking criterion: a somatic cell whose combined
+    factors lack part of the OSK core stays somatic, so the
+    sampled `missing_factor_blocks_ips` is an instance of a
+    complete characterisation together with the theorem above. -/
+theorem induceIPSFromSomatic_blocked (cell : BitCell)
+    (deliveryMask : FactorBits8)
+    (hphase : cell.phase = phaseSomatic)
+    (hOSK : hasAllBits8 (cell.factors ||| deliveryMask) coreOSKMask = false) :
+    (induceIPSFromSomatic cell deliveryMask).phase = phaseSomatic := by
+  have hUnlocked :
+      hasAllBits8 ((cell.factors ||| deliveryMask) ||| bitSomaticUnlock)
+        coreOSKMask = false := by
+    unfold hasAllBits8 coreOSKMask bitOct4 bitSox2 bitKlf4 bitSomaticUnlock at hOSK ⊢
+    bv_decide
+  simp [induceIPSFromSomatic, deliverFactors8, stepToReprogramming,
+    stepToIPS, hphase, hUnlocked, phaseSomatic, phaseReprogramming]
+
+end BioBitRefinements
